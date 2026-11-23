@@ -1,17 +1,19 @@
 // =====================================================
-//  RELIEF : le monde est PLAT (la ville continue à l'infini,
-//  voir world/infinite.js). Mettre FLAT_WORLD = false pour
-//  retrouver les collines et les montagnes autour.
+//  RELIEF : la grande ville du centre est toute plate.
+//  Autour, la ville infinie (world/infinite.js) suit de
+//  DOUCES COLLINES : des montées et des descentes en voiture,
+//  mais plus aucune montagne ni bord du monde.
 //  Au sud de la ville : l'AÉROPORT, une grande zone plate ✈️
 //  Autour : 3 AUTRES VILLES (TOWNS) reliées par des routes 🗺️
-//  terrainHeight(x, z) = hauteur du sol (en mètres)
+//  terrainHeight(x, z) = hauteur du sol (en mètres, jamais < 0)
+//  ➜ Régler le relief : HILL (0 = tout plat, 1 = ~18 m max, 2 = ~36 m)
 // =====================================================
 import * as THREE from 'three';
 
-const FLAT_WORLD = true; // plus de montagnes : place à la ville infinie !
-let FLAT = 440;          // jusqu'ici : plat (la ville)
-let FAR = 330;           // à partir d'ici : grandes montagnes (bord du monde)
-const RISE = 140;        // distance pour que les collines montent
+const HILL = 1;          // taille des collines
+let FLAT = 440;          // jusqu'ici : plat (la ville du centre)
+const RISE = 260;        // distance pour que les collines montent (doucement)
+const SOFT = 160;        // les collines redescendent en douceur vers les zones plates
 const TOWN_DIST = 900;   // distance entre le centre de la grande ville et les autres villes
 
 // L'aéroport : rectangle tout plat (hw, hd = demi-largeur, demi-profondeur)
@@ -29,9 +31,8 @@ export const TOWNS = [
 // zones toutes plates : aéroport, villes, routes entre les villes
 const ZONES = [AIRPORT];
 
-export function initTerrain(half, limit = half + 420) {
+export function initTerrain(half) {
   FLAT = half + 30;
-  FAR = Math.max(330, limit - 80 - FLAT);
   AIRPORT.z = half + 87; // juste au sud de la ville
   ZONES.length = 0;
   ZONES.push(AIRPORT);
@@ -58,17 +59,15 @@ export const inFlatZone = (x, z, extra = 0) => ZONES.some((Z) => zoneDist(Z, x, 
 // près d'une ville qui a sa propre végétation (cactus, sapins) ?
 export const wildTown = (x, z) => TOWNS.some((t) => t.tint && Math.max(Math.abs(x - t.x), Math.abs(z - t.z)) < t.hw + 420);
 
-// collines et montagnes (sans les zones plates)
+// collines douces (sans les zones plates) : 0 à ~18 m, pente max ~12 %
+// (deux grandes vagues mélangées, plus de montagnes au bord du monde)
 function hills(x, z) {
-  if (FLAT_WORLD) return 0;
   const d = Math.max(Math.abs(x), Math.abs(z)) - FLAT;
-  if (d <= 0) return 0;
+  if (d <= 0 || HILL <= 0) return 0;
   const t = d >= RISE ? 1 : smooth(d / RISE);
-  // collines = plusieurs vagues mélangées
-  const n = 13 + 9 * Math.sin(x * 0.011 + 1.3) * Math.cos(z * 0.009 - 0.7)
-    + 5 * Math.sin(x * 0.027 + z * 0.019) + 2.5 * Math.sin(z * 0.05 - x * 0.031);
-  const far = Math.max(0, d - FAR); // grandes montagnes au bord du monde
-  return t * Math.max(0.5, n) + Math.min(far * far * 0.004, 150);
+  const n = 6.5 * (1 + Math.sin(x * 0.0095 + 1.3) * Math.cos(z * 0.008 - 0.7))
+    + 2.5 * (1 + Math.sin(x * 0.017 + z * 0.013));
+  return t * n * HILL;
 }
 
 export function terrainHeight(x, z) {
@@ -76,8 +75,8 @@ export function terrainHeight(x, z) {
   if (h <= 0) return 0;
   let f = 1;
   for (let i = 0; i < ZONES.length; i++) {
-    const Z = ZONES[i], a = zoneDist(Z, x, z);
-    if (a < Z.m) { const s = smooth(a / Z.m); if (s < f) f = s; }
+    const Z = ZONES[i], m = Z.m > SOFT ? Z.m : SOFT, a = zoneDist(Z, x, z);
+    if (a < m) { const s = smooth(a / m); if (s < f) f = s; }
   }
   return h * f; // aplati autour des zones plates
 }
@@ -91,8 +90,8 @@ export function slopeTilt(x, z, h, L, W, out) {
   return out;
 }
 
-// Le grand sol en relief (herbe, sable ou neige près des villes, roche, neige en haut)
-const ROCK = new THREE.Color(0.62, 0.55, 0.47), SNOW = new THREE.Color(1.6, 1.6, 1.7), SAND = new THREE.Color(1.75, 1.42, 0.78);
+// Le grand sol en relief (herbe, sable ou neige près des villes)
+const SNOW = new THREE.Color(1.6, 1.6, 1.7), SAND = new THREE.Color(1.75, 1.42, 0.78);
 export function buildTerrain(mat, limit) {
   const size = (limit + 700) * 2, seg = 400;
   const g = new THREE.PlaneGeometry(size, size, seg, seg);
@@ -101,7 +100,8 @@ export function buildTerrain(mat, limit) {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), z = p.getZ(i);
     const h = terrainHeight(x, z);
-    p.setY(i, h - 0.05);
+    // un peu sous les routes de la ville infinie (qui épousent le relief)
+    p.setY(i, h - 0.05 - 0.07 * Math.min(1, h));
     c.setRGB(1, 1, 1);
     for (const t of TOWNS) {
       if (!t.tint) continue;
@@ -109,14 +109,15 @@ export function buildTerrain(mat, limit) {
       const w = 1 - THREE.MathUtils.smoothstep(dd, 60, 420);
       if (w > 0) c.lerp(t.tint === 'snow' ? SNOW : SAND, w);
     }
-    c.lerp(ROCK, THREE.MathUtils.smoothstep(h, 28, 70))
-      .lerp(SNOW, THREE.MathUtils.smoothstep(h, 95, 130));
     col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.computeVertexNormals();
   mat.vertexColors = true;
+  // toujours « derrière » les routes et trottoirs posés dessus (pas de clignotement)
+  mat.polygonOffset = true; mat.polygonOffsetFactor = 1; mat.polygonOffsetUnits = 2;
   const m = new THREE.Mesh(g, mat);
   m.receiveShadow = true;
+  m.matrixAutoUpdate = false;
   return m;
 }

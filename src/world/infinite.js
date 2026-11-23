@@ -8,8 +8,14 @@
 //  si tu reviens au même endroit, tu retrouves les mêmes immeubles !
 //  Quartiers : centre d'affaires (tours), quartier mixte,
 //  pavillons, zone industrielle, parcs et places.
-//  Pour aller vite, chaque carré = quelques gros objets
-//  (toutes les façades d'un même type sont fusionnées).
+//  ⛰️ Le sol suit les collines (world/terrain.js) : routes et
+//  trottoirs sont « drapés » sur le relief (maillage de 10 m),
+//  les bâtiments sont posés au point le plus bas de leur terrain.
+//  🛍️ Boutiques : des devantures avec auvents un peu partout,
+//  et de VRAIES boutiques où entrer (cercle devant la porte).
+//  ⚡ Pour aller vite : chaque carré = quelques gros objets
+//  (toutes les façades d'un même type sont fusionnées) et les
+//  carrés trop loin sont cachés.
 //  🖼️ Asphalte photo : Poly Haven « asphalt_02 » (CC0)
 // =====================================================
 import * as THREE from 'three';
@@ -17,6 +23,8 @@ import { scene, envMats, getEnvMap } from '../render/engine.js';
 import { makeRng, isMobile, dummy } from '../core/utils.js';
 import * as TX from './textures.js';
 import { N, BLOCK, ROAD, CELL, CITY, HALF, rc, blockCenter, addCollider, colliders, windowMats, cellBuilt, propParts, lampHeadMat, roadMat } from './city.js';
+import { terrainHeight as TH } from './terrain.js';
+import { shops } from '../gameplay/shops.js';
 
 const CH = 4;                          // pâtés par côté dans un chunk
 const SIZE = CH * CELL;                // 320 m
@@ -25,6 +33,11 @@ const KEEP = RADIUS + 1;               // plus loin que ça : on efface
 const SH = !isMobile;                  // ombres des immeubles (PC seulement)
 const SEED = 7331;
 const HB = BLOCK / 2, IN = HB - 4;     // demi-pâté, demi-intérieur (sans le trottoir)
+const SIDE = 0.24;                     // hauteur des trottoirs
+const STEP = 10;                       // le sol épouse le relief tous les 10 m
+const SHOP_P = 0.25;                   // chance qu'un pâté commerçant ait une vraie boutique
+const SHOP_VIEW = isMobile ? 120 : 200; // cercles + icônes des boutiques visibles jusqu'à… (m)
+const FOG_MAX = (RADIUS + 0.5) * SIZE; // brouillard max : cache le bout de la ville chargée
 const isCentral = (i, j) => i >= 0 && i < N && j >= 0 && j < N;
 
 // ----- Hasard « fixe » (toujours le même pour une position) -----
@@ -61,13 +74,14 @@ const WALLS = ['#f4efe6', '#e9dcc5', '#d8cfc0', '#f1e3c8', '#e4e4de', '#cdbfae',
 const TILES = ['#9a4a35', '#8a3b2a', '#5d5f63', '#7a4232', '#4b4f55', '#a35a3e'].map(C3);
 const METALS = ['#b9bcbf', '#a2a7ab', '#cfd2d4'].map(C3);
 const SHED = ['#c9c6bf', '#b7bcc0', '#d6cdbd', '#a9b0a8'].map(C3);
+const AWN = ['#a83232', '#2f6e4f', '#2d5d8a', '#c47a2c', '#6b3f7a', '#3d4248', '#b5485a', '#1f7a7a'].map(C3);
 const LEDGE = C3('#cfc9bf'), STEEL = C3('#8c9196'), DARK = C3('#30373d'), WOOD = C3('#7a5a3c');
 const BRICK = C3('#8c5546'), PATH = C3('#d8cfbf'), WALK = C3('#d2cec8');
 const LEAF = ['#4f7a35', '#5d8a3c', '#3f6b2e', '#6b9142', '#567d3a', '#7a9a48', '#b0702c'].map((h) => new THREE.Color(h));
 
 // ----- Matériaux (partagés par tous les chunks) -----
 const M = {};
-const FLAT_B = new Set(['road', 'mark', 'walk', 'grass', 'plaza']);
+const NO_SHADOW = new Set(['road', 'mark', 'walk', 'grass', 'plaza', 'sign', 'door']);
 function tex(t, rep = 1) {
   if (!t) return null;
   const c = t.clone();
@@ -75,17 +89,21 @@ function tex(t, rep = 1) {
   return c;
 }
 const std = (o) => new THREE.MeshStandardMaterial(Object.assign({ vertexColors: true, roughness: 0.9 }, o));
+const FRONT = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }; // gagne contre le trottoir dessous
 function makeMats() {
   M.road = std({ map: tex(TX.asphaltTex, 0.5), roughness: 0.92, vertexColors: false });
   M.mark = std({ color: 0xeeeeee, roughness: 0.6, vertexColors: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   M.walk = std({ map: tex(TX.sidewalkTex), roughness: 0.95 });
-  M.grass = std({ map: tex(TX.grassTex), roughness: 1 });
-  M.plaza = std({ map: tex(TX.concreteTex) });
+  M.grass = std(Object.assign({ map: tex(TX.grassTex), roughness: 1 }, FRONT));
+  M.plaza = std(Object.assign({ map: tex(TX.concreteTex) }, FRONT));
   M.roof = std({ map: tex(TX.roofTex) });
   M.ledge = std({ map: tex(TX.concreteTex), roughness: 0.85 });
   M.tile = std({ map: tex(TX.roofTileTex || TX.roofTex), roughness: 0.8, side: THREE.DoubleSide });
   M.metal = std({ roughness: 0.45, metalness: 0.4 });
   M.wood = std({ roughness: 0.9 });
+  M.awn = std({ roughness: 0.8, side: THREE.DoubleSide });      // toiles des auvents
+  M.shopc = std({ roughness: 0.5 });                             // cadres des boutiques
+  M.door = std({ color: 0x4a2f5c, emissive: 0xffc46b, emissiveIntensity: 0.25, roughness: 0.4 });
   const ei = windowMats.length ? windowMats[0].emissiveIntensity : 0;
   M.dark = std({ roughness: 0.15, metalness: 0.5, envMap: getEnvMap(), emissive: 0x6a5232, emissiveIntensity: ei });
   M.house = std({ map: tex(TX.houseTex), emissiveMap: tex(TX.houseEm), emissive: 0xffffff, emissiveIntensity: ei, roughness: 0.8 });
@@ -105,24 +123,68 @@ function makeMats() {
 class Bk { constructor() { this.p = []; this.n = []; this.u = []; this.c = []; this.i = []; } }
 const bucket = (K, name) => K.b[name] || (K.b[name] = new Bk());
 
+// Hauteur ajoutée à chaque point : soit le relief (sol « drapé »),
+// soit une hauteur fixe OY (bâtiment posé sur le relief)
+let OY = 0, DRAPE = false;
+const ground = () => { DRAPE = true; OY = 0; };
+const at = (y) => { DRAPE = false; OY = y; };
+// base d'un bâtiment : un peu sous le trottoir, au point le plus bas de son terrain
+function baseY(x, z, w, d) {
+  const a = w / 2, b = d / 2;
+  return Math.min(TH(x, z), TH(x - a, z - b), TH(x + a, z - b), TH(x - a, z + b), TH(x + a, z + b)) + SIDE - 0.12;
+}
+
 // polygone convexe (3 ou 4 points, dans le sens inverse des aiguilles vu de devant)
 function poly(B, pts, uvs, c) {
-  const a = pts[0], b = pts[1], d = pts[2];
-  const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2], e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
+  const P = B.p, k = P.length / 3, n = pts.length;
+  for (let q = 0; q < n; q++) {
+    const p = pts[q];
+    P.push(p[0], p[1] + (DRAPE ? TH(p[0], p[2]) : OY), p[2]);
+  }
+  const o = k * 3;
+  const e1x = P[o + 3] - P[o], e1y = P[o + 4] - P[o + 1], e1z = P[o + 5] - P[o + 2];
+  const e2x = P[o + 6] - P[o], e2y = P[o + 7] - P[o + 1], e2z = P[o + 8] - P[o + 2];
   let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
   const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
-  const k = B.p.length / 3;
-  for (let q = 0; q < pts.length; q++) {
-    B.p.push(pts[q][0], pts[q][1], pts[q][2]);
+  for (let q = 0; q < n; q++) {
     B.n.push(nx, ny, nz);
     B.u.push(uvs[q * 2], uvs[q * 2 + 1]);
     B.c.push(c[0], c[1], c[2]);
   }
-  for (let q = 1; q < pts.length - 1; q++) B.i.push(k, k + q, k + q + 1);
+  for (let q = 1; q < n - 1; q++) B.i.push(k, k + q, k + q + 1);
+}
+// découpe [a, b] sur la grille du monde (tous les STEP m) : les voisins tombent juste
+function cuts(a, b) {
+  const o = [a];
+  for (let t = (Math.floor(a / STEP) + 1) * STEP; t < b - 0.05; t += STEP) if (t > a + 0.05) o.push(t);
+  o.push(b);
+  return o;
 }
 // rectangle horizontal à la hauteur y (s = taille d'une répétition de texture)
+// sur le relief (DRAPE) : découpé en petits carreaux qui suivent les collines
 function flat(B, x0, z0, x1, z1, y, c, s = 4) {
-  poly(B, [[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]], [x0 / s, -z1 / s, x1 / s, -z1 / s, x1 / s, -z0 / s, x0 / s, -z0 / s], c);
+  const q = (xa, za, xb, zb) => poly(B, [[xa, y, zb], [xb, y, zb], [xb, y, za], [xa, y, za]], [xa / s, -zb / s, xb / s, -zb / s, xb / s, -za / s, xa / s, -za / s], c);
+  if (!DRAPE) { q(x0, z0, x1, z1); return; }
+  const xs = cuts(x0, x1), zs = cuts(z0, z1);
+  for (let a = 0; a < xs.length - 1; a++) for (let b = 0; b < zs.length - 1; b++) q(xs[a], zs[b], xs[a + 1], zs[b + 1]);
+}
+// bordure verticale le long d'un bord A → B (la face regarde à droite du trajet)
+function curb(B, ax, az, bx, bz, y0, y1, c) {
+  const alongX = az === bz, a = alongX ? ax : az, b = alongX ? bx : bz;
+  const ts = a < b ? cuts(a, b) : cuts(b, a).reverse();
+  for (let k = 0; k < ts.length - 1; k++) {
+    const p = ts[k], q = ts[k + 1];
+    const px = alongX ? p : ax, pz = alongX ? az : p, qx = alongX ? q : ax, qz = alongX ? az : q;
+    poly(B, [[px, y0, pz], [qx, y0, qz], [qx, y1, qz], [px, y1, pz]], [p / 4, y0 / 4, q / 4, y0 / 4, q / 4, y1 / 4, p / 4, y1 / 4], c);
+  }
+}
+// dalle de trottoir drapée : dessus + 4 bordures qui descendent sous la route
+function slab(B, x0, z0, x1, z1, y, c) {
+  flat(B, x0, z0, x1, z1, y, c, 4);
+  curb(B, x0, z1, x1, z1, -0.15, y, c);   // côté +z
+  curb(B, x1, z1, x1, z0, -0.15, y, c);   // côté +x
+  curb(B, x1, z0, x0, z0, -0.15, y, c);   // côté -z
+  curb(B, x0, z0, x0, z1, -0.15, y, c);   // côté -x
 }
 // boîte posée au sol y0 : côtés → S, dessus → T (null = pas de dessus)
 // su > 0 : façade (fenêtres alignées, su m par fenêtre, 3,5 m par étage)
@@ -191,18 +253,36 @@ function minusCenter(q) {
 function tree(K, x, z, s) {
   const r = K.r;
   s = s || 0.8 + r() * 0.5;
-  K.trees.push([x, z, s, r() * 6, LEAF[(r() * LEAF.length) | 0]]);
-  K.cols.push(addCollider(x, z, 1.1, 1.1, 8 * s));
+  const y = TH(x, z) + SIDE;
+  K.trees.push([x, y, z, s, r() * 6, LEAF[(r() * LEAF.length) | 0]]);
+  K.cols.push(addCollider(x, z, 1.1, 1.1, y + 8 * s));
 }
-function tower(K, x, z, w, d, h, fi) {
-  const r = K.r, glassy = !!(TX.FACADES[fi] && TX.FACADES[fi].glassy), y0 = 0.24;
+// auvent de magasin (toile colorée penchée) au rez-de-chaussée d'une façade
+// f : 0 = côté +z, 1 = côté -z, 2 = côté +x, 3 = côté -x
+function awning(K, x, z, w, d, f, c) {
+  const L = Math.min(7, (f < 2 ? w : d) * 0.36), o = 1.7, y1 = 3.7, y0 = 3.05;
+  const P = f === 0 ? (u, y, e) => [x + u, y, z + d / 2 + e]
+    : f === 1 ? (u, y, e) => [x - u, y, z - d / 2 - e]
+      : f === 2 ? (u, y, e) => [x + w / 2 + e, y, z - u]
+        : (u, y, e) => [x - w / 2 - e, y, z + u];
+  const m = P(0, 0, 0.6);
+  at(TH(m[0], m[2]) + SIDE);
+  const A = bucket(K, 'awn');
+  poly(A, [P(-L, y0, o), P(L, y0, o), P(L, y1, 0.05), P(-L, y1, 0.05)], [0, 0, 1, 0, 1, 1, 0, 1], c);
+  poly(A, [P(-L, y0 - 0.35, o), P(L, y0 - 0.35, o), P(L, y0, o), P(-L, y0, o)], [0, 0, 1, 0, 1, 0.2, 0, 0.2], c);
+}
+// faces : façades côté rue (pour les auvents) · shopFace : façade d'une vraie boutique
+function tower(K, x, z, w, d, h, fi, faces, shopFace = -1) {
+  const r = K.r, glassy = !!(TX.FACADES[fi] && TX.FACADES[fi].glassy);
   const F = bucket(K, 'f' + fi), R = bucket(K, 'roof'), L = bucket(K, 'ledge'), Me = bucket(K, 'metal');
   const tint = glassy ? GT[(r() * GT.length) | 0] : FT[(r() * FT.length) | 0], su = glassy ? 3 : 4;
-  boxB(F, R, x, y0, z, w, h, d, tint, su);
-  K.cols.push(addCollider(x, z, w, d, y0 + h));
-  let top = y0 + h, tw = w, td = d;
+  at(baseY(x, z, w, d));
+  const base = OY;
+  boxB(F, R, x, 0, z, w, h, d, tint, su);
+  K.cols.push(addCollider(x, z, w, d, base + h));
+  let top = h, tw = w, td = d;
   if (!glassy) {
-    if (r() < 0.6) boxB(bucket(K, 'dark'), L, x, y0, z, w + 0.3, 4, d + 0.3, DARK);   // vitrines
+    if (r() < 0.6) boxB(bucket(K, 'dark'), L, x, 0, z, w + 0.3, 4, d + 0.3, DARK);   // vitrines
     boxB(L, L, x, top - 0.9, z, w + 0.7, 0.6, d + 0.7, LEDGE);                    // corniche
   }
   parapet(L, x, top, z, w, d, glassy ? STEEL : LEDGE);
@@ -220,57 +300,136 @@ function tower(K, x, z, w, d, h, fi) {
     prism(bucket(K, 'wood'), bucket(K, 'wood'), tx, top + 2, tz, 1.7, 3.4, 10, WOOD, true);
   }
   if (h > 80 && r() < 0.5) boxB(Me, Me, x, top, z, 0.4, 10 + r() * 8, 0.4, STEEL, 0, 2);   // antenne
+  // petits commerces au rez-de-chaussée : auvents colorés côté rue
+  if (!glassy && faces && r() < 0.55) {
+    for (const f of faces) if (f !== shopFace && r() < 0.75) awning(K, x, z, w, d, f, AWN[(r() * AWN.length) | 0]);
+  }
 }
 function house(K, x, z, w, d, h) {
-  const r = K.r, y0 = 0.24, rh = 2.5 + r() * 1.5;
-  boxB(bucket(K, 'house'), null, x, y0, z, w, h, d, WALLS[(r() * WALLS.length) | 0], -1);
-  hipRoof(bucket(K, 'tile'), x, y0 + h, z, w, d, rh, TILES[(r() * TILES.length) | 0]);
-  if (r() < 0.5) { const L = bucket(K, 'ledge'); boxB(L, L, x + w * 0.22, y0 + h + rh * 0.2, z + (r() - 0.5) * d * 0.3, 0.8, rh * 0.9, 0.8, BRICK, 0, 2); }
-  K.cols.push(addCollider(x, z, w, d, y0 + h + 3));
-}
-function walkRing(W, bx, bz) {
-  const t = 4;
-  boxB(W, W, bx, 0, bz - HB + t / 2, BLOCK, 0.24, t, WALK);
-  boxB(W, W, bx, 0, bz + HB - t / 2, BLOCK, 0.24, t, WALK);
-  boxB(W, W, bx - HB + t / 2, 0, bz, t, 0.24, BLOCK - 2 * t, WALK);
-  boxB(W, W, bx + HB - t / 2, 0, bz, t, 0.24, BLOCK - 2 * t, WALK);
+  const r = K.r, rh = 2.5 + r() * 1.5;
+  at(baseY(x, z, w, d));
+  boxB(bucket(K, 'house'), null, x, 0, z, w, h, d, WALLS[(r() * WALLS.length) | 0], -1);
+  hipRoof(bucket(K, 'tile'), x, h, z, w, d, rh, TILES[(r() * TILES.length) | 0]);
+  if (r() < 0.5) { const L = bucket(K, 'ledge'); boxB(L, L, x + w * 0.22, h + rh * 0.2, z + (r() - 0.5) * d * 0.3, 0.8, rh * 0.9, 0.8, BRICK, 0, 2); }
+  K.cols.push(addCollider(x, z, w, d, OY + h + 3));
 }
 function industry(K, bx, bz) {
   const r = K.r, L = bucket(K, 'ledge'), R = bucket(K, 'roof'), Me = bucket(K, 'metal');
-  flat(bucket(K, 'plaza'), bx - IN, bz - IN, bx + IN, bz + IN, 0.24, WHITE, 8);
+  ground();
+  flat(bucket(K, 'plaza'), bx - IN, bz - IN, bx + IN, bz + IN, SIDE + 0.03, WHITE, 8);
   const two = r() < 0.5;
   const sheds = two ? [[bx, bz - 13, 50, 22], [bx, bz + 14, 50, 20]] : [[bx - 4, bz, 40, 48]];
   for (const [x, z, w, d] of sheds) {
     const h = 8 + r() * 7;
-    boxB(L, R, x, 0.24, z, w, h, d, SHED[(r() * SHED.length) | 0]);
-    boxB(bucket(K, 'dark'), null, x, 0.24 + h - 3, z, w + 0.1, 1.4, d + 0.1, DARK);   // bande de fenêtres
-    K.cols.push(addCollider(x, z, w, d, 0.24 + h));
-    for (let k = 0; k < 3; k++) boxB(Me, Me, x + (r() - 0.5) * w * 0.6, 0.24 + h, z + (r() - 0.5) * d * 0.6, 2 + r() * 2, 1.5, 2 + r() * 2, STEEL, 0, 2);
+    at(baseY(x, z, w, d));
+    boxB(L, R, x, 0, z, w, h, d, SHED[(r() * SHED.length) | 0]);
+    boxB(bucket(K, 'dark'), null, x, h - 3, z, w + 0.1, 1.4, d + 0.1, DARK);   // bande de fenêtres
+    K.cols.push(addCollider(x, z, w, d, OY + h));
+    for (let k = 0; k < 3; k++) boxB(Me, Me, x + (r() - 0.5) * w * 0.6, h, z + (r() - 0.5) * d * 0.6, 2 + r() * 2, 1.5, 2 + r() * 2, STEEL, 0, 2);
   }
   if (!two) {   // cheminée d'usine en briques
-    prism(L, L, bx + 22, 0.24, bz - 18, 1.6, 26 + r() * 14, 10, BRICK, false);
-    K.cols.push(addCollider(bx + 22, bz - 18, 3.2, 3.2, 40));
+    const ch = 26 + r() * 14;
+    at(baseY(bx + 22, bz - 18, 3.2, 3.2));
+    prism(L, L, bx + 22, 0, bz - 18, 1.6, ch, 10, BRICK, false);
+    K.cols.push(addCollider(bx + 22, bz - 18, 3.2, 3.2, OY + ch));
   }
 }
 function park(K, bx, bz) {
-  const r = K.r, G = bucket(K, 'grass'), P = bucket(K, 'plaza');
+  const r = K.r, G = bucket(K, 'grass'), P = bucket(K, 'plaza'), y = SIDE + 0.03;
+  ground();
   for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
     const xa = sx < 0 ? bx - IN : bx + 1.5, xb = sx < 0 ? bx - 1.5 : bx + IN;
     const za = sz < 0 ? bz - IN : bz + 1.5, zb = sz < 0 ? bz - 1.5 : bz + IN;
-    flat(G, xa, za, xb, zb, 0.24, WHITE, 6);
+    flat(G, xa, za, xb, zb, y, WHITE, 6);
     for (let k = 0; k < 5; k++) tree(K, xa + 3 + r() * (xb - xa - 6), za + 3 + r() * (zb - za - 6), 0.9 + r() * 0.6);
   }
-  flat(P, bx - IN, bz - 1.5, bx + IN, bz + 1.5, 0.24, PATH);   // allées
-  flat(P, bx - 1.5, bz - IN, bx + 1.5, bz - 1.5, 0.24, PATH);
-  flat(P, bx - 1.5, bz + 1.5, bx + 1.5, bz + IN, 0.24, PATH);
+  flat(P, bx - IN, bz - 1.5, bx + IN, bz + 1.5, y, PATH);   // allées
+  flat(P, bx - 1.5, bz - IN, bx + 1.5, bz - 1.5, y, PATH);
+  flat(P, bx - 1.5, bz + 1.5, bx + 1.5, bz + IN, y, PATH);
 }
 function plaza(K, bx, bz) {
   const L = bucket(K, 'ledge');
-  flat(bucket(K, 'plaza'), bx - IN, bz - IN, bx + IN, bz + IN, 0.24, PATH, 8);
+  ground();
+  flat(bucket(K, 'plaza'), bx - IN, bz - IN, bx + IN, bz + IN, SIDE + 0.03, PATH, 8);
   for (const a of [-20, -8, 8, 20]) for (const b of [-20, 20]) tree(K, bx + a, bz + b, 0.9);
-  boxB(L, L, bx, 0.24, bz, 4, 2, 4, LEDGE, 0, 2);                  // monument : socle
-  prism(L, L, bx, 2.24, bz, 1, 12, 4, LEDGE, true);                // + obélisque
-  K.cols.push(addCollider(bx, bz, 4, 4, 14));
+  at(baseY(bx, bz, 4, 4));
+  boxB(L, L, bx, 0, bz, 4, 2.12, 4, LEDGE, 0, 2);                  // monument : socle
+  prism(L, L, bx, 2.12, bz, 1, 12, 4, LEDGE, true);                // + obélisque
+  K.cols.push(addCollider(bx, bz, 4, 4, OY + 14.12));
+}
+
+// ----- 🛍️ Vraies boutiques (mêmes types que celles du centre) -----
+let KINDS = null, RING_GEO = null, DISC_GEO = null;
+const SHOPM = new Map();
+function rrect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+// on récupère les types de boutiques (habits, armes, snack) déjà créés au centre
+function shopKinds() {
+  if (KINDS) return KINDS;
+  const list = [];
+  for (const s of shops) if (s.kind && s.kind.name && s.icon && !list.includes(s.kind)) list.push(s.kind);
+  if (!list.length) return null;   // les boutiques du centre ne sont pas encore prêtes
+  KINDS = list;
+  // toutes les enseignes dans une seule image (une ligne par type) = 1 seul objet par chunk
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128 * list.length;
+  const g = cv.getContext('2d');
+  list.forEach((k, n) => {
+    const y = n * 128;
+    g.fillStyle = '#ffffff'; rrect(g, 0, y, 512, 128, 44); g.fill();
+    g.fillStyle = k.color || '#888888'; rrect(g, 8, y + 8, 496, 112, 38); g.fill();
+    const text = (k.icon ? k.icon + ' ' : '') + k.name;
+    let size = 56;
+    do { g.font = 'bold ' + size + 'px system-ui, sans-serif'; size -= 2; } while (g.measureText(text).width > 462 && size > 20);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(text, 256, y + 67);
+  });
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  M.sign = new THREE.MeshBasicMaterial({ map: t, transparent: true });
+  RING_GEO = new THREE.RingGeometry(1.0, 1.35, 32);
+  DISC_GEO = new THREE.CircleGeometry(1.0, 32);
+  for (const k of list) {
+    const proto = shops.find((s) => s.kind === k);
+    SHOPM.set(k, {
+      col: C3(k.color || '#888888'),
+      ring: new THREE.MeshBasicMaterial({ color: k.color || '#888888', transparent: true, opacity: 0.9, depthWrite: false }),
+      disc: new THREE.MeshBasicMaterial({ color: k.color || '#888888', transparent: true, opacity: 0.25, depthWrite: false }),
+      icon: proto.icon.material,
+    });
+  }
+  return KINDS;
+}
+// devanture sur la façade +z d'un immeuble (face = z de la façade)
+function addShop(K, x, face) {
+  const ks = shopKinds();
+  if (!ks) return;
+  const kind = ks[(K.r() * ks.length) | 0], S = SHOPM.get(kind);
+  at(TH(x, face + 1) + SIDE);   // au niveau du trottoir devant la porte
+  const C = bucket(K, 'shopc'), D = bucket(K, 'door');
+  boxB(C, C, x, -1, face + 0.15, 4.4, 5.8, 0.5, S.col);        // cadre coloré
+  boxB(D, D, x, 0, face + 0.35, 2.6, 3.5, 0.4, WHITE);          // porte éclairée
+  boxB(C, C, x, 4.75, face + 0.9, 6.6, 0.4, 1.8, WHITE);        // auvent
+  const n = ks.length, row = ks.indexOf(kind), v0 = 1 - (row + 1) / n, v1 = 1 - row / n, zf = face + 0.45;
+  poly(bucket(K, 'sign'), [[x - 3, 5.35, zf], [x + 3, 5.35, zf], [x + 3, 6.85, zf], [x - 3, 6.85, zf]], [0, v0, 1, v0, 1, v1, 0, v1], WHITE);
+  // cercle d'entrée + icône qui flotte (comme au centre : shops.js les anime)
+  const mx = x, mz = face + 2.9;
+  let gr = 0;
+  for (const [a, b] of [[0, 0], [1.4, 0], [-1.4, 0], [0, 1.4], [0, -1.4]]) gr = Math.max(gr, TH(mx + a, mz + b));
+  const ring = new THREE.Mesh(RING_GEO, S.ring);
+  ring.rotation.x = -Math.PI / 2; ring.position.set(mx, gr + SIDE + 0.05, mz);
+  const disc = new THREE.Mesh(DISC_GEO, S.disc);
+  disc.rotation.x = -Math.PI / 2; disc.position.set(mx, gr + SIDE + 0.04, mz);
+  const holder = new THREE.Group();
+  holder.position.y = gr;   // l'icône garde sa hauteur « 2,3 m » au-dessus du sol
+  const icon = new THREE.Sprite(S.icon);
+  icon.scale.set(1.3, 1.3, 1); icon.position.set(mx, 2.3, mz);
+  holder.add(icon);
+  ring.userData.keep = disc.userData.keep = icon.userData.keep = true;   // géométries partagées
+  K.extra.push(ring, disc, holder);
+  K.shops.push({ kind, mx, mz, ring, icon, disc, ready: true });
 }
 
 function fillCell(K, i, j) {
@@ -279,6 +438,7 @@ function fillCell(K, i, j) {
   const bx = blockCenter(i), bz = blockCenter(j);
   const empty = (a, b) => !isCentral(a, b) && !cellBuilt(a, b);
   const eE = empty(i + 1, j), eS = empty(i, j + 1);
+  ground();
   // route (+ la moitié qui manque si le voisin est vide)
   const rects = [[X0, Z0, X1, Z1]];
   if (empty(i - 1, j)) rects.push([X0 - ROAD / 2, Z0, X0, Z1]);
@@ -288,8 +448,8 @@ function fillCell(K, i, j) {
   const RD = bucket(K, 'road'), MK = bucket(K, 'mark');
   for (const q of rects) for (const p of minusCenter(q)) flat(RD, p[0], p[1], p[2], p[3], 0, WHITE, 4);
   // lignes blanches pointillées
-  const dashZ = (xr) => { for (let t = Z0 + 13; t < Z1 - 15; t += 6) flat(MK, xr - 0.15, t, xr + 0.15, t + 3, 0.02, WHITE); };
-  const dashX = (zr) => { for (let t = X0 + 13; t < X1 - 15; t += 6) flat(MK, t, zr - 0.15, t + 3, zr + 0.15, 0.02, WHITE); };
+  const dashZ = (xr) => { for (let t = Z0 + 13; t < Z1 - 15; t += 6) flat(MK, xr - 0.15, t, xr + 0.15, t + 3, 0.05, WHITE); };
+  const dashX = (zr) => { for (let t = X0 + 13; t < X1 - 15; t += 6) flat(MK, t, zr - 0.15, t + 3, zr + 0.15, 0.05, WHITE); };
   if (!isCentral(i - 1, j)) dashZ(X0);
   if (eE) dashZ(X1);
   if (!isCentral(i, j - 1)) dashX(Z0);
@@ -299,31 +459,42 @@ function fillCell(K, i, j) {
   for (const [cx, cz, dx, dz] of [[X0, Z0, 1, 1], [X1, Z0, -1, 1], [X0, Z1, 1, -1], [X1, Z1, -1, -1]]) {
     for (const s of [1.2, 3.6, 6]) {
       const ax = cx + dx * s, az = cz + dz * off, hx = cx + dx * off, hz = cz + dz * s;
-      flat(MK, ax - 0.6, az - 1.8, ax + 0.6, az + 1.8, 0.02, WHITE);
-      flat(MK, hx - 1.8, hz - 0.6, hx + 1.8, hz + 0.6, 0.02, WHITE);
+      flat(MK, ax - 0.6, az - 1.8, ax + 0.6, az + 1.8, 0.05, WHITE);
+      flat(MK, hx - 1.8, hz - 0.6, hx + 1.8, hz + 0.6, 0.05, WHITE);
     }
   }
   // lampadaires au bord du trottoir (le bras pointe vers la route)
   for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const t of [-18, 18]) {
-    K.lamps.push([bx + nx * (HB - 0.8) - nz * t, bz + nz * (HB - 0.8) + nx * t, Math.atan2(nx, nz)]);
+    const x = bx + nx * (HB - 0.8) - nz * t, z = bz + nz * (HB - 0.8) + nx * t;
+    K.lamps.push([x, TH(x, z) + SIDE, z, Math.atan2(nx, nz)]);
   }
-  // le contenu du pâté selon le quartier
+  // le trottoir (dalle qui suit le relief, avec ses bordures)
   const type = cellType(i, j, r);
-  const W = bucket(K, 'walk');
-  if (type === 'down' || type === 'mid') boxB(W, W, bx, 0, bz, BLOCK, 0.24, BLOCK, WALK);
-  else walkRing(W, bx, bz);
+  slab(bucket(K, 'walk'), bx - HB, bz - HB, bx + HB, bz + HB, SIDE, WALK);
+  // le contenu du pâté selon le quartier
   if (type === 'down') {
-    if (r() < 0.3) tower(K, bx, bz, 34 + r() * 14, 34 + r() * 14, 70 + r() * 110, r() < 0.6 ? 0 : 1);
-    else for (const qx of [-1, 1]) for (const qz of [-1, 1]) tower(K, bx + qx * 14, bz + qz * 14, 17 + r() * 7, 17 + r() * 7, 28 + r() * 92, [0, 1, 1, 2, 4][(r() * 5) | 0]);
+    if (r() < 0.3) tower(K, bx, bz, 34 + r() * 14, 34 + r() * 14, 70 + r() * 110, r() < 0.6 ? 0 : 1, [0, 1, 2, 3]);
+    else {
+      const sq = r() < SHOP_P ? (r() < 0.5 ? -1 : 1) : 0;   // quelle tour a une vraie boutique
+      for (const qx of [-1, 1]) for (const qz of [-1, 1]) {
+        const x = bx + qx * 14, z = bz + qz * 14, w = 17 + r() * 7, d = 17 + r() * 7, shop = qz > 0 && qx === sq;
+        tower(K, x, z, w, d, 28 + r() * 92, [0, 1, 1, 2, 4][(r() * 5) | 0], [qz > 0 ? 0 : 1, qx > 0 ? 2 : 3], shop ? 0 : -1);
+        if (shop) addShop(K, x, z + d / 2);
+      }
+    }
   } else if (type === 'mid') {
+    const sq = r() < SHOP_P ? (r() < 0.5 ? -1 : 1) : 0;
     for (const qx of [-1, 1]) for (const qz of [-1, 1]) {
       const x = bx + qx * 14, z = bz + qz * 14;
-      if (r() < 0.1) { tree(K, x - 4, z - 4); tree(K, x + 4, z + 3); tree(K, x - 2, z + 6); }
-      else tower(K, x, z, 18 + r() * 7, 18 + r() * 7, 10 + r() * 28, [2, 3, 4, 1, 3][(r() * 5) | 0]);
+      if (r() < 0.1) { tree(K, x - 4, z - 4); tree(K, x + 4, z + 3); tree(K, x - 2, z + 6); continue; }
+      const w = 18 + r() * 7, d = Math.min(24, 18 + r() * 7), shop = qz > 0 && qx === sq;
+      tower(K, x, z, w, d, 10 + r() * 28, [2, 3, 4, 1, 3][(r() * 5) | 0], [qz > 0 ? 0 : 1, qx > 0 ? 2 : 3], shop ? 0 : -1);
+      if (shop) addShop(K, x, z + d / 2);
     }
     for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (r() < 0.6) tree(K, bx + nx * (HB - 2.2), bz + nz * (HB - 2.2), 0.8);
   } else if (type === 'res') {
-    flat(bucket(K, 'grass'), bx - IN, bz - IN, bx + IN, bz + IN, 0.24, WHITE, 6);
+    ground();
+    flat(bucket(K, 'grass'), bx - IN, bz - IN, bx + IN, bz + IN, SIDE + 0.03, WHITE, 6);
     for (const gx of [-1, 0, 1]) for (const gz of [-1, 0, 1]) {
       const x = bx + gx * 18, z = bz + gz * 18;
       if (!gx && !gz) { tree(K, x, z, 1.3); continue; }
@@ -337,7 +508,7 @@ function fillCell(K, i, j) {
 
 // ----- Un chunk entier -----
 function buildChunk(ci, cj) {
-  const K = { b: {}, cols: [], trees: [], lamps: [], r: null };
+  const K = { b: {}, cols: [], trees: [], lamps: [], shops: [], extra: [], r: null };
   for (let a = 0; a < CH; a++) for (let b = 0; b < CH; b++) {
     const i = ci * CH + a, j = cj * CH + b;
     if (isCentral(i, j) || !cellBuilt(i, j)) continue;   // ville du centre, aéroport, autres villes...
@@ -356,42 +527,50 @@ function buildChunk(ci, cj) {
     geo.computeBoundingSphere();
     const m = new THREE.Mesh(geo, M[name]);
     m.receiveShadow = true;
-    m.castShadow = SH && !FLAT_B.has(name);
+    m.castShadow = SH && !NO_SHADOW.has(name);
+    m.matrixAutoUpdate = false;   // rien ne bouge : on évite des calculs à chaque image
     g.add(m);
   }
   if (K.trees.length) {   // arbres
     const n = K.trees.length;
     const tr = new THREE.InstancedMesh(propParts.trunkGeo, propParts.trunkMat, n);
     const lf = new THREE.InstancedMesh(propParts.leafGeo, propParts.leafMat, n);
-    K.trees.forEach(([x, z, s, rot, c], k) => {
-      dummy.position.set(x, 0.24, z); dummy.rotation.set(0, rot, 0); dummy.scale.setScalar(s); dummy.updateMatrix();
+    K.trees.forEach(([x, y, z, s, rot, c], k) => {
+      dummy.position.set(x, y, z); dummy.rotation.set(0, rot, 0); dummy.scale.setScalar(s); dummy.updateMatrix();
       tr.setMatrixAt(k, dummy.matrix); lf.setMatrixAt(k, dummy.matrix); lf.setColorAt(k, c);
     });
     tr.castShadow = lf.castShadow = SH; tr.receiveShadow = lf.receiveShadow = true;
+    tr.matrixAutoUpdate = lf.matrixAutoUpdate = false;
     g.add(tr, lf);
   }
   if (K.lamps.length) {   // lampadaires
     const n = K.lamps.length;
     const po = new THREE.InstancedMesh(propParts.poleGeo, propParts.poleMat, n);
     const he = new THREE.InstancedMesh(propParts.headGeo, lampHeadMat, n);
-    K.lamps.forEach(([x, z, ry], k) => {
-      dummy.position.set(x, 0.24, z); dummy.rotation.set(0, ry, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+    K.lamps.forEach(([x, y, z, ry], k) => {
+      dummy.position.set(x, y, z); dummy.rotation.set(0, ry, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
       po.setMatrixAt(k, dummy.matrix); he.setMatrixAt(k, dummy.matrix);
     });
     po.castShadow = SH;
+    po.matrixAutoUpdate = he.matrixAutoUpdate = false;
     g.add(po, he);
   }
   dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+  for (const o of K.extra) g.add(o);
+  g.matrixAutoUpdate = false;
   scene.add(g);
-  return { g, cols: K.cols, ci, cj };
+  for (const s of K.shops) shops.push(s);
+  return { g, cols: K.cols, shops: K.shops, ci, cj };
 }
 function dropChunk(ch, dead) {
   scene.remove(ch.g);
   ch.g.traverse((o) => {
-    if (o.isInstancedMesh) o.dispose();            // (géométries partagées : on les garde)
+    if (o.userData.keep) return;                    // (géométries partagées : on les garde)
+    if (o.isInstancedMesh) o.dispose();
     else if (o.isMesh) o.geometry.dispose();
   });
   for (const c of ch.cols) dead.add(c);
+  for (const s of ch.shops) { const k = shops.indexOf(s); if (k >= 0) shops.splice(k, 1); }
 }
 
 // ----- Chargement / déchargement autour de la caméra -----
@@ -413,6 +592,8 @@ function tick(cam) {
       for (let k = 0; k < colliders.length; k++) if (!dead.has(colliders[k])) colliders[w++] = colliders[k];
       colliders.length = w;
     }
+    // les chunks gardés en réserve (hors de vue) ne sont plus dessinés
+    for (const ch of chunks.values()) ch.g.visible = Math.max(Math.abs(ch.ci - ci), Math.abs(ch.cj - cj)) <= RADIUS;
     queue = [];
     for (let a = -RADIUS; a <= RADIUS; a++) for (let b = -RADIUS; b <= RADIUS; b++) {
       if (!chunks.has((ci + a) + ',' + (cj + b))) queue.push([ci + a, cj + b, a * a + b * b]);
@@ -424,7 +605,15 @@ function tick(cam) {
     const k = next[0] + ',' + next[1];
     if (!chunks.has(k)) chunks.set(k, buildChunk(next[0], next[1]));
   }
-  if (far) far.position.set(Math.round(px / 8) * 8, -0.25, Math.round(pz / 8) * 8);
+  // cercles + icônes des boutiques : seulement celles qui sont assez près
+  for (const ch of chunks.values()) for (const s of ch.shops) {
+    const v = Math.abs(s.mx - px) + Math.abs(s.mz - pz) < SHOP_VIEW;
+    if (s.ring.visible !== v) s.ring.visible = s.disc.visible = s.icon.visible = v;
+  }
+  // le brouillard cache le bout de la ville chargée
+  const f = scene.fog;
+  if (f && f.isFog && f.far > FOG_MAX) { f.far = FOG_MAX; if (f.near > FOG_MAX * 0.35) f.near = FOG_MAX * 0.35; }
+  if (far) far.position.set(Math.round(px / 8) * 8, -0.6, Math.round(pz / 8) * 8);
 }
 
 // ----- Textures photo en ligne (si internet ne répond pas : on garde les dessinées) -----
@@ -447,9 +636,10 @@ function loadPhotos() {
 
 export function initInfinite() {
   makeMats();
-  // grand sol d'herbe qui suit la caméra (au-delà du relief dessiné)
+  // grand sol d'herbe qui suit la caméra (sous tout le reste, au cas où)
   far = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshStandardMaterial({ color: 0x8fae68, map: tex(TX.grassTex, 9000 / 8), roughness: 1 }));
   far.rotation.x = -Math.PI / 2; far.receiveShadow = true;
+  far.position.y = -0.6;
   scene.add(far);
   const prev = scene.onBeforeRender;
   scene.onBeforeRender = function (renderer, sc, cam, ...rest) {

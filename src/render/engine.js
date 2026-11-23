@@ -1,5 +1,8 @@
 // =====================================================
 //  MOTEUR 3D : rendu, caméra, lumières, ciel, reflets
+//  ⚡ QUALITÉ AUTOMATIQUE : si le jeu rame, la résolution
+//  baisse toute seule (puis le bloom, les ombres fines,
+//  les effets), et elle remonte quand ça redevient fluide.
 // =====================================================
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -12,8 +15,13 @@ import { $, rr, isMobile } from '../core/utils.js';
 import { G } from '../core/ctx.js';
 import { loadHDR } from '../assets.js';
 
+// Résolution de rendu (pixel ratio) : plafonnée pour rester fluide
+const PR_MIN = isMobile ? 0.7 : 0.75;
+let prMax = Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.5);
+let pr = prMax;
+
 export const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 2));
+renderer.setPixelRatio(pr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -22,8 +30,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 $('game').appendChild(renderer.domElement);
 
 export const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xcddff0, 200, 1400);
-export const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.3, 3000);
+// brouillard (world/infinite.js le rapproche un peu pour cacher le bout de la ville chargée)
+scene.fog = new THREE.Fog(0xcddff0, 180, 1100);
+export const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.3, 1700);
 
 // ----- Étalonnage des couleurs (comme au cinéma) : saturation, contraste, teinte -----
 // + un très léger « bruit » qui supprime les bandes visibles dans les dégradés du ciel
@@ -55,7 +64,6 @@ export let bloom = null;
 export let grade = null;
 if (!isMobile) {
   // Rendu avec anticrénelage MSAA : sans ça, le bloom rendait les bords en escalier
-  const pr = renderer.getPixelRatio();
   const rt = new THREE.WebGLRenderTarget(window.innerWidth * pr, window.innerHeight * pr, {
     type: THREE.HalfFloatType,
     samples: renderer.capabilities.isWebGL2 ? 4 : 0,
@@ -67,9 +75,50 @@ if (!isMobile) {
   composer.addPass(new OutputPass());
   grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
+  // tailles justes dès le départ (avant, le bloom calculait en résolution ×4 jusqu'au 1er redimensionnement)
+  composer.setPixelRatio(pr);
+  composer.setSize(window.innerWidth, window.innerHeight);
 }
+let useComposer = !!composer;
+
+function applyPR(v) {
+  pr = v;
+  renderer.setPixelRatio(v);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) { composer.setPixelRatio(v); composer.setSize(window.innerWidth, window.innerHeight); }
+}
+
+// ----- Qualité automatique : on mesure le temps moyen d'une image toutes les 2 s -----
+let qLast = 0, qSum = 0, qN = 0, qGood = 0;
+function autoQuality() {
+  const now = performance.now(), f = now - qLast;
+  qLast = now;
+  if (f <= 0 || f > 250) return;             // onglet caché, chargement…
+  qSum += f; qN++;
+  if (qSum < 2000) return;
+  const ms = qSum / qN;
+  qSum = 0; qN = 0;
+  if (ms > 24) {                             // moins de ~40 images/s : on allège
+    qGood = 0;
+    if (pr > PR_MIN + 0.01) {
+      prMax = Math.max(PR_MIN, pr - 0.05);   // on ne remontera plus aussi haut
+      applyPR(Math.max(PR_MIN, pr - 0.15));
+    } else if (bloom && bloom.enabled) bloom.enabled = false;
+    else if (sun.shadow.mapSize.x > 1024) {
+      sun.shadow.mapSize.set(1024, 1024);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    } else if (useComposer) useComposer = false;
+    else return;
+    console.info('⚡ Qualité auto : résolution ×' + pr.toFixed(2)
+      + (bloom && !bloom.enabled ? ' · bloom coupé' : '') + (composer && !useComposer ? ' · effets coupés' : ''));
+  } else if (ms < 17.5) {                    // fluide : on remonte doucement
+    if (++qGood >= 3 && pr < prMax - 0.01) { qGood = 0; applyPR(Math.min(prMax, pr + 0.1)); }
+  } else qGood = 0;
+}
+
 export function render() {
-  if (composer) composer.render(); else renderer.render(scene, camera);
+  autoQuality();
+  if (useComposer) composer.render(); else renderer.render(scene, camera);
 }
 
 window.addEventListener('resize', () => {
@@ -195,12 +244,7 @@ export const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, fog: fa
 }
 scene.add(clouds);
 
-// Montagnes lointaines (décor) : placées AU-DELÀ du bord du monde,
-// pour ne plus cacher les 3 autres villes (qui sont à ~900 m du centre)
+// Les montagnes lointaines ont été retirées : le monde n'a plus de bord,
+// la ville continue sur des collines douces (voir world/terrain.js).
+// (mountainMat reste là car l'heure du jour règle encore sa couleur)
 export const mountainMat = new THREE.MeshLambertMaterial({ color: 0x7f93a3, flatShading: true });
-for (let i = 0; i < 40; i++) {
-  const a = (i / 40) * Math.PI * 2 + rr(-0.05, 0.05), d = rr(1600, 1900), h = rr(150, 380);
-  const m = new THREE.Mesh(new THREE.ConeGeometry(rr(150, 280), h, 6), mountainMat);
-  m.position.set(Math.cos(a) * d, h / 2 - 10, Math.sin(a) * d);
-  scene.add(m);
-}
