@@ -1,12 +1,14 @@
 // =====================================================
-//  RELIEF : la ville est plate, puis des collines
-//  et des montagnes l'entourent.
+//  RELIEF : le monde est PLAT (la ville continue à l'infini,
+//  voir world/infinite.js). Mettre FLAT_WORLD = false pour
+//  retrouver les collines et les montagnes autour.
 //  Au sud de la ville : l'AÉROPORT, une grande zone plate ✈️
 //  Autour : 3 AUTRES VILLES (TOWNS) reliées par des routes 🗺️
 //  terrainHeight(x, z) = hauteur du sol (en mètres)
 // =====================================================
 import * as THREE from 'three';
 
+const FLAT_WORLD = true; // plus de montagnes : place à la ville infinie !
 let FLAT = 440;          // jusqu'ici : plat (la ville)
 let FAR = 330;           // à partir d'ici : grandes montagnes (bord du monde)
 const RISE = 140;        // distance pour que les collines montent
@@ -58,6 +60,7 @@ export const wildTown = (x, z) => TOWNS.some((t) => t.tint && Math.max(Math.abs(
 
 // collines et montagnes (sans les zones plates)
 function hills(x, z) {
+  if (FLAT_WORLD) return 0;
   const d = Math.max(Math.abs(x), Math.abs(z)) - FLAT;
   if (d <= 0) return 0;
   const t = d >= RISE ? 1 : smooth(d / RISE);

@@ -1,6 +1,7 @@
 // =====================================================
 //  CONDUITE de la voiture du joueur : physique, drift,
 //  turbo, sauts, collisions, dégâts et explosion
+//  (le monde est infini : plus de bord, routes partout)
 // =====================================================
 import * as THREE from 'three';
 import { scene } from '../render/engine.js';
@@ -8,7 +9,7 @@ import { G } from '../core/ctx.js';
 import { save, persist } from '../core/save.js';
 import { CARS, COLORS, ASSIST, LEVEL_COLORS, TURBO_TIME, TIME_SET } from '../core/config.js';
 import { clamp, lerp, damp, angleDiff } from '../core/utils.js';
-import { N, CELL, HALF, LIMIT, LANE, rc, SPAWN, colliders, ponds, groundHeight } from '../world/city.js';
+import { CELL, LANE, rc, SPAWN, colliders, ponds, groundHeight } from '../world/city.js';
 import { buildCar, buildFerrari, hasFerrari, charMesh } from './models.js';
 import { traffic, damageTraffic } from './traffic.js';
 import { emit, burst, smoke, addMark } from '../fx/particles.js';
@@ -52,11 +53,11 @@ export function updateCarLights() {
   for (const m of car.envList) m.envMapIntensity = T.env;
 }
 
+// la route la plus proche (les routes sont tous les CELL mètres, à l'infini)
 export function nearestRoad(x, z) {
-  const gi = clamp(Math.round((x - rc(0)) / CELL), 0, N), gk = clamp(Math.round((z - rc(0)) / CELL), 0, N);
-  const rx = rc(gi), rz = rc(gk);
-  if (Math.abs(x - rx) < Math.abs(z - rz)) return { x: rx + LANE, z: clamp(z, -HALF + 10, HALF - 10), h: 0 };
-  return { x: clamp(x, -HALF + 10, HALF - 10), z: rz + LANE, h: -Math.PI / 2 };
+  const rx = rc(Math.round((x - rc(0)) / CELL)), rz = rc(Math.round((z - rc(0)) / CELL));
+  if (Math.abs(x - rx) < Math.abs(z - rz)) return { x: rx + LANE, z, h: 0 };
+  return { x, z: rz + LANE, h: -Math.PI / 2 };
 }
 
 export function placeCar(p) {
@@ -188,9 +189,7 @@ function collide() {
       if (imp > 6) { damageTraffic(o, imp * 1.6); damageCar(imp * 0.5); }
     }
   }
-  // bord du monde
-  if (Math.abs(p.x) > LIMIT) { const s = Math.sign(p.x); p.x = s * LIMIT; hitResponse(-s, 0); }
-  if (Math.abs(p.z) > LIMIT) { const s = Math.sign(p.z); p.z = s * LIMIT; hitResponse(0, -s); }
+  // (plus de bord du monde : la ville est infinie)
 }
 
 export function localToWorld(lx, lz) {
@@ -209,9 +208,8 @@ export function updatePlayer(dt, inp) {
   player.steer = lerp(player.steer, steerIn, damp(10, dt));
   drive.braking = inp.down && player.speed > 1;
   const p = player.pos;
-  const offroad = Math.abs(p.x) > HALF || Math.abs(p.z) > HALF;
   const inWater = ponds.some((o) => Math.hypot(p.x - o.x, p.z - o.z) < o.r);
-  let maxS = c.maxSpeed * (offroad ? 0.6 : 1) * (inWater ? 0.4 : 1);
+  let maxS = c.maxSpeed * (inWater ? 0.4 : 1);
   if (player.hp < (c.hp || 100) * 0.25) maxS *= 0.75; // très abîmée = moins rapide
   if (drive.turboTime > 0) { drive.turboTime -= dt; maxS *= 1.3; }
 

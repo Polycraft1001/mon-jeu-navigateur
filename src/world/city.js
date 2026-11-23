@@ -1,29 +1,31 @@
 // =====================================================
-//  LA VILLE : routes, immeubles, maisons, parcs, arbres,
-//  lampadaires, tremplins, lacs, pièces, bancs, poubelles
-//  et bouches d'incendie
-//  + le relief tout autour (voir world/terrain.js)
-//  + 3 AUTRES VILLES plus loin (voir world/towns.js) 🍭🌵❄️
-//  🍬 Style « bonbon » : immeubles aux coins arrondis et aux
-//    couleurs pastel, toits gourmands (dômes, sucettes,
-//    cupcakes, flèches en sucre d'orge), arbres tout ronds,
-//    lampadaires en sucre d'orge, maisons à toits bonbons
-//  ➜ Les arbres et lampadaires sont des "props" qu'on peut
-//    renverser (voir fx/destruction.js)
+//  LA VILLE (le centre) : routes, immeubles, maisons, parcs,
+//  arbres, lampadaires, tremplins, lacs, pièces, bancs,
+//  poubelles et bouches d'incendie
+//  🏙️ Style RÉALISTE : façades en verre, bureaux, pierre,
+//    brique et enduit (teintes naturelles), corniches,
+//    acrotères, vitrines au rez-de-chaussée, clims, châteaux
+//    d'eau et antennes sur les toits, maisons à toits de
+//    tuiles, vrais arbres, lampadaires en métal
+//  ♾️ Tout autour, la ville continue À L'INFINI :
+//    voir world/infinite.js (des « chunks » comme Minecraft)
+//  + 3 AUTRES VILLES plus loin (voir world/towns.js)
+//  ➜ Les arbres et lampadaires du centre sont des "props"
+//    qu'on peut renverser (voir fx/destruction.js)
 // =====================================================
 import * as THREE from 'three';
 import { scene, envMats, getEnvMap } from '../render/engine.js';
-import { rand, rr, pick, dummy, box } from '../core/utils.js';
+import { rand, rr, pick, dummy, box, unitBox } from '../core/utils.js';
+import * as TX from './textures.js';
 import { asphaltTex, sidewalkTex, grassTex, concreteTex, rampTex, FACADES, facadeTex, houseTex, houseEm, groundTex, roofTex, waterNormal } from './textures.js';
 import { initTerrain, terrainHeight, buildTerrain, inFlatZone, wildTown } from './terrain.js';
 import { buildTowns } from './towns.js';
-import { roundBox, candyMat, stripeTex, swirlTex } from '../core/shapes.js';
 
 // ----- Dimensions -----
-export const N = 10;                // nombre de pâtés de maisons par côté
+export const N = 10;                // nombre de pâtés de maisons par côté (ville du centre)
 export const BLOCK = 64, ROAD = 16, CELL = BLOCK + ROAD;
 export const CITY = N * CELL + ROAD, HALF = CITY / 2, LANE = 3.8;
-export const LIMIT = HALF + 1000;   // bord du monde (collines + les 3 autres villes)
+export const LIMIT = HALF + 1000;   // taille du relief dessiné (le monde, lui, est infini)
 export const rc = (i) => -HALF + ROAD / 2 + i * CELL;   // centre de la route n° i
 export const blockCenter = (j) => rc(j) + CELL / 2;
 export const SPAWN = { x: LANE, z: 40, h: 0 };
@@ -47,14 +49,13 @@ export function addCollider(x, z, w, d, h, kind = 'b') {
 }
 
 // ----- Matériaux -----
-// (bumpMap = petit relief : joints, gravier, briques...)
-const roofMat = new THREE.MeshStandardMaterial({ color: 0xf6eaff, map: roofTex, bumpMap: roofTex, bumpScale: 1.5, roughness: 0.9 });
+const roofMat = new THREE.MeshStandardMaterial({ color: 0xbdb8b0, map: roofTex, bumpMap: roofTex, bumpScale: 1.5, roughness: 0.9 });
 export const antennaMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff2020, emissiveIntensity: 1 });
-const sidewalkMat = new THREE.MeshStandardMaterial({ color: '#ffe9f1', map: sidewalkTex, bumpMap: sidewalkTex, bumpScale: 2, roughness: 0.95 });
+const sidewalkMat = new THREE.MeshStandardMaterial({ color: '#d2cec8', map: sidewalkTex, bumpMap: sidewalkTex, bumpScale: 2, roughness: 0.95 });
 sidewalkTex.repeat.set(16, 16);
 export const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 });
 grassTex.repeat.set(10, 10);
-export const groundMat = new THREE.MeshStandardMaterial({ color: 0x6fbf55, map: groundTex, roughness: 1 });
+export const groundMat = new THREE.MeshStandardMaterial({ color: 0x7fa860, map: groundTex, roughness: 1 });
 groundTex.repeat.set(190, 190);
 const concreteMat = new THREE.MeshStandardMaterial({ map: concreteTex, bumpMap: concreteTex, bumpScale: 1.5, roughness: 0.9 });
 concreteTex.repeat.set(8, 8);
@@ -69,26 +70,58 @@ const animWater = () => { const t = performance.now() * 0.00002; waterNormal.off
 const rampMat = new THREE.MeshStandardMaterial({ map: rampTex, roughness: 0.7 });
 export const lampHeadMat = new THREE.MeshStandardMaterial({ color: 0xfff1c8, emissive: 0xffd28a, emissiveIntensity: 0.2 });
 export const poolMat = new THREE.MeshBasicMaterial({ color: 0xffb85a, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false });
+// route (la ville infinie peut lui mettre une texture photo)
+export const roadMat = new THREE.MeshStandardMaterial({ map: asphaltTex, bumpMap: asphaltTex, bumpScale: 1, roughness: 0.92 });
+// détails des immeubles (dessinés d'un coup, couleur par objet)
+const ledgeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: concreteTex, roughness: 0.85 });
+const metalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.4 });
+const woodMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+const shopMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15, metalness: 0.5, envMap: getEnvMap(), emissive: 0x6a5232, emissiveIntensity: 0 });
+windowMats.push(shopMat); envMats.push(shopMat);   // les vitrines s'allument la nuit
+const tileMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: TX.roofTileTex || null, roughness: 0.8 });
+
+// Assemble plusieurs boîtes [largeur, hauteur, profondeur, x, y, z] en une seule forme
+function mergeBoxes(parts) {
+  const pos = [], nor = [];
+  for (const [w, h, d, x, y, z] of parts) {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.translate(x, y, z);
+    pos.push(...g.attributes.position.array);
+    nor.push(...g.attributes.normal.array);
+    g.dispose();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return g;
+}
 
 // Morceaux des arbres et lampadaires (réutilisés quand ils tombent)
-// arbres tout ronds 🌳 + lampadaires en sucre d'orge 🍭
+// arbres au feuillage irrégulier 🌳 + lampadaires en métal avec un bras
 export const propParts = (() => {
-  const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 2.4, 8); trunkGeo.translate(0, 1.2, 0);
-  const leafGeo = new THREE.SphereGeometry(2.3, 14, 10); leafGeo.translate(0, 3.9, 0);
-  const poleGeo = new THREE.CylinderGeometry(0.15, 0.19, 7, 10); poleGeo.translate(0, 3.5, 0);
-  const headGeo = new THREE.SphereGeometry(0.55, 14, 10); headGeo.translate(0, 7.1, 0);
+  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.32, 2.6, 8); trunkGeo.translate(0, 1.3, 0);
+  const leafGeo = new THREE.SphereGeometry(2.3, 12, 9);
+  const p = leafGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {   // bosses (même bosse pour le même point = pas de trou)
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const k = 1 + 0.16 * Math.sin(x * 2.3 + y * 1.1) * Math.cos(z * 1.9 - y * 0.7) + 0.08 * Math.sin(x * 4.1 - z * 3.3);
+    p.setXYZ(i, x * k, y * k * 0.92, z * k);
+  }
+  leafGeo.computeVertexNormals(); leafGeo.translate(0, 4.1, 0);
+  const poleGeo = new THREE.CylinderGeometry(0.09, 0.15, 7, 8); poleGeo.translate(0, 3.5, 0);
+  const headGeo = mergeBoxes([[0.1, 0.1, 1.7, 0, 6.95, 0.8], [0.38, 0.16, 0.85, 0, 6.86, 1.6]]);
   const poolGeo = new THREE.CircleGeometry(6, 20); poolGeo.rotateX(-Math.PI / 2);
-  const caneTex = stripeTex('#ffffff', '#ff4f7b', 4); caneTex.repeat.set(1, 5);
   return {
     trunkGeo, leafGeo, poleGeo, headGeo, poolGeo,
-    trunkMat: new THREE.MeshStandardMaterial({ color: 0x9a6b45, roughness: 0.9 }),
-    leafMat: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
-    poleMat: new THREE.MeshStandardMaterial({ map: caneTex, roughness: 0.35 }),
+    trunkMat: new THREE.MeshStandardMaterial({ color: 0x5e4a3a, roughness: 0.95 }),
+    leafMat: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
+    poleMat: new THREE.MeshStandardMaterial({ color: 0x3a3f44, roughness: 0.5, metalness: 0.6 }),
   };
 })();
 
-// Teintes pastel des immeubles (mélangées avec la texture de façade)
-const TINTS = ['#ffffff', '#ffd9ea', '#d4f1ff', '#e9ddff', '#fff1c4', '#d6ffe9', '#ffe2d0'];
+// Teintes naturelles des façades (mélangées avec la texture)
+const TINTS = ['#ffffff', '#f1ebe1', '#e3ddd3', '#d5d1cb', '#ebdfcb', '#dfe4e8', '#cbd2d8'];
+const GLASS_TINTS = ['#ffffff', '#dde9f1', '#c9dbe7', '#e9eff3'];
 function facadeMaterial(fi, w, d, h, ti = 0) {
   const f = FACADES[fi];
   const across = Math.max(1, Math.round(Math.max(w, d) / (f.glassy ? 3 : 4)));
@@ -98,9 +131,10 @@ function facadeMaterial(fi, w, d, h, ti = 0) {
   const map = facadeTex[fi].map.clone(); map.repeat.set(across / 8, floors / 8); map.needsUpdate = true;
   const em = facadeTex[fi].em.clone(); em.repeat.set(across / 8, floors / 8); em.needsUpdate = true;
   const m = new THREE.MeshStandardMaterial({
-    color: TINTS[ti], map, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0,
+    color: f.glassy ? GLASS_TINTS[ti % GLASS_TINTS.length] : TINTS[ti % TINTS.length],
+    map, emissiveMap: em, emissive: 0xffffff, emissiveIntensity: 0,
     bumpMap: f.glassy ? null : map, bumpScale: 1.2,
-    roughness: f.glassy ? 0.25 : 0.7, metalness: f.glassy ? 0.3 : 0.02,
+    roughness: f.glassy ? 0.25 : 0.75, metalness: f.glassy ? 0.3 : 0.02,
     envMap: f.glassy ? getEnvMap() : null,
   });
   windowMats.push(m);
@@ -109,7 +143,8 @@ function facadeMaterial(fi, w, d, h, ti = 0) {
   return m;
 }
 
-const NEON_COLORS = ['#ff2d95', '#00e5ff', '#ffe600', '#7cff4f', '#b14dff', '#ff7a00'];
+// enseignes lumineuses (plus rares et plus sobres)
+const NEON_COLORS = ['#ff3b30', '#ffffff', '#ffd27a', '#3aa0ff', '#ff2d95', '#4cd964'];
 const neonMatByColor = {};
 function neonMat(col) {
   if (!neonMatByColor[col]) {
@@ -119,97 +154,69 @@ function neonMat(col) {
   return neonMatByColor[col];
 }
 
-// ----- Décorations « bonbon » sur les toits 🧁🍭 -----
-// (rangées dans des listes, puis dessinées d'un coup = rapide)
-const POP = ['#ff7eb6', '#7fe0c4', '#b79bff', '#ffd84d', '#6fc3ff', '#ff9f6e', '#ffc2dc'];
-const CREAMS = ['#fff3f8', '#ffc2dc', '#d9ccff', '#c8f3e2', '#fff1b8'];
-const deco = { ball: [], dome: [], spire: [], stick: [], pop: [] };
-// x, z = centre du toit · y = hauteur du toit · s = largeur du toit
-function roofDeco(x, y, z, s) {
-  const k = rand(), c = pick(POP);
-  if (k < 0.28) {                 // dôme en guimauve + bonbon au sommet
-    const r = s * 0.36, b = Math.max(0.7, s * 0.06);
-    deco.dome.push([x, y - 0.3, z, r, r * 0.75, r, c]);
-    deco.ball.push([x, y - 0.3 + r * 0.75 + b * 0.7, z, b, b, b, pick(POP)]);
-  } else if (k < 0.52) {          // flèche en sucre d'orge
-    const r = s * 0.2, hh = s * 0.9;
-    deco.spire.push([x, y - 0.3, z, r, hh, r]);
-    deco.ball.push([x, y - 0.3 + hh, z, r * 0.28, r * 0.28, r * 0.28, c]);
-  } else if (k < 0.78) {          // chapeau de cupcake + cerise
-    const r = s * 0.3, cr = pick(CREAMS);
-    deco.ball.push([x, y + r * 0.1, z, r * 1.15, r * 0.5, r * 1.15, cr]);
-    deco.ball.push([x, y + r * 0.55, z, r * 0.8, r * 0.4, r * 0.8, cr]);
-    deco.ball.push([x, y + r * 0.9, z, r * 0.45, r * 0.3, r * 0.45, cr]);
-    deco.ball.push([x, y + r * 1.32, z, r * 0.2, r * 0.2, r * 0.2, '#e8203f']);
-  } else {                        // sucette géante
-    const hh = s * 0.5, r = s * 0.24, st = Math.max(0.25, s * 0.015);
-    deco.stick.push([x, y, z, st, hh, st, '#ffffff']);
-    deco.pop.push([x, y + hh + r * 0.85, z, r, r, r, pick(['#ffffff', '#ffd1e8', '#c9f0ff', '#fff3b0', '#e6dbff']), rand() * Math.PI]);
-  }
+// ----- Détails des immeubles : corniches, acrotères, vitrines, clims... -----
+// [x, y (centre), z, largeur, hauteur, profondeur, couleur]
+const det = { ledge: [], metal: [], shop: [], wood: [], beacon: [] };
+function parapet(x, y, z, w, d, c) {   // petit muret autour du toit
+  const t = 0.35, yc = y + 0.5;
+  det.ledge.push([x, yc, z - d / 2 + t / 2, w, 1, t, c], [x, yc, z + d / 2 - t / 2, w, 1, t, c],
+    [x - w / 2 + t / 2, yc, z, t, 1, d - 2 * t, c], [x + w / 2 - t / 2, yc, z, t, 1, d - 2 * t, c]);
 }
-function buildDecos() {
-  const ballGeo = new THREE.SphereGeometry(1, 18, 12);
-  const domeGeo = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
-  const spireGeo = new THREE.ConeGeometry(1, 1, 18); spireGeo.translate(0, 0.5, 0);
-  const stickGeo = new THREE.CylinderGeometry(1, 1, 1, 8); stickGeo.translate(0, 0.5, 0);
-  const popGeo = new THREE.CylinderGeometry(1, 1, 0.22, 28); popGeo.rotateX(Math.PI / 2);
-  const spireTex = stripeTex('#ffffff', '#ff4f7b', 4); spireTex.repeat.set(2, 2);
-  const shiny = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
-  const kinds = [
-    [ballGeo, shiny, deco.ball],
-    [domeGeo, shiny, deco.dome],
-    [spireGeo, new THREE.MeshStandardMaterial({ map: spireTex, roughness: 0.35 }), deco.spire],
-    [stickGeo, shiny, deco.stick],
-    [popGeo, new THREE.MeshStandardMaterial({ map: swirlTex('#ffffff', '#ff4f8b'), roughness: 0.3 }), deco.pop],
-  ];
+function buildDetails() {
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 12);
+  const kinds = [[unitBox, ledgeMat, det.ledge], [unitBox, metalMat, det.metal], [unitBox, shopMat, det.shop], [cyl, woodMat, det.wood], [unitBox, antennaMat, det.beacon]];
   const col = new THREE.Color();
   for (const [geo, mat, list] of kinds) {
     if (!list.length) continue;
     const im = new THREE.InstancedMesh(geo, mat, list.length);
-    list.forEach(([x, y, z, sx, sy, sz, c, ry], k) => {
-      dummy.position.set(x, y, z); dummy.rotation.set(0, ry || 0, 0); dummy.scale.set(sx, sy, sz); dummy.updateMatrix();
+    list.forEach(([x, y, z, w, h, d, c], k) => {
+      dummy.position.set(x, y, z); dummy.rotation.set(0, 0, 0); dummy.scale.set(w, h, d); dummy.updateMatrix();
       im.setMatrixAt(k, dummy.matrix);
-      im.setColorAt(k, col.set(c || '#ffffff'));
+      if (c) im.setColorAt(k, col.set(c));
     });
-    im.castShadow = im.receiveShadow = true;
-    im.frustumCulled = false;
+    im.castShadow = mat !== antennaMat; im.receiveShadow = true;
     city.add(im);
   }
   dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
 }
 
-// ----- Un immeuble aux coins arrondis -----
+// ----- Un immeuble -----
 function addBuilding(x, z, w, d, h, fi) {
+  const glassy = FACADES[fi].glassy;
   const ti = Math.floor(rand() * TINTS.length);
   const m = facadeMaterial(fi, w, d, h, ti);
-  const mesh = new THREE.Mesh(roundBox(w, h, d, Math.min(w, d) * 0.13), [m, m, roofMat, roofMat, m, m]);
-  mesh.position.set(x, h / 2, z);
+  const mesh = new THREE.Mesh(unitBox, [m, m, roofMat, roofMat, m, m]);
+  mesh.scale.set(w, h, d); mesh.position.set(x, h / 2, z);
   mesh.castShadow = true; mesh.receiveShadow = true;
   city.add(mesh);
   addCollider(x, z, w, d, h);
-  let top = h, s = Math.min(w, d);
-  if (h > 70 && rand() < 0.5) { // étage en retrait au sommet (arrondi lui aussi)
-    const cw = w * 0.65, cd = d * 0.65, ch = h * rr(0.12, 0.22);
+  if (!glassy) {
+    if (rand() < 0.6) det.shop.push([x, 2.1, z, w + 0.3, 4.2, d + 0.3, '#2b3238']);   // vitrines
+    det.ledge.push([x, h - 0.6, z, w + 0.7, 0.6, d + 0.7, '#cfc9bf']);                  // corniche
+  }
+  parapet(x, h, z, w, d, glassy ? '#8d949a' : '#c4bdb2');
+  let top = h, tw = w, td = d;
+  if (h > 60 && rand() < 0.55) {   // étage en retrait au sommet
+    const cw = w * rr(0.55, 0.75), cd = d * rr(0.55, 0.75), ch = h * rr(0.1, 0.2);
     const cm = facadeMaterial(fi, cw, cd, ch, ti);
-    const crown = new THREE.Mesh(roundBox(cw, ch, cd, Math.min(cw, cd) * 0.18), [cm, cm, roofMat, roofMat, cm, cm]);
-    crown.position.set(x, h + ch / 2, z); crown.castShadow = true;
+    const crown = new THREE.Mesh(unitBox, [cm, cm, roofMat, roofMat, cm, cm]);
+    crown.scale.set(cw, ch, cd); crown.position.set(x, h + ch / 2, z); crown.castShadow = true;
     city.add(crown);
-    top = h + ch; s = Math.min(cw, cd);
+    top = h + ch; tw = cw; td = cd;
+    parapet(x, top, z, cw, cd, glassy ? '#8d949a' : '#c4bdb2');
   }
-  let decorated = false;
-  if (h > 14 && rand() < 0.55) { // toit gourmand !
-    roofDeco(x, top, z, Math.min(s, 30));
-    decorated = true;
-  } else if (top === h && h > 20 && rand() < 0.6) { // climatiseurs tout ronds
-    const ac = new THREE.Mesh(roundBox(w * rr(0.25, 0.45), 2.4, d * rr(0.25, 0.45), 0.7), candyMat(pick(['#ffffff', '#ffd6e8', '#c8f3e2', '#e2d8ff'])));
-    ac.position.set(x + rr(-w / 5, w / 5), h + 1.2, z + rr(-d / 5, d / 5)); ac.castShadow = true;
-    city.add(ac);
+  const n = 1 + Math.floor(rand() * 3);   // climatiseurs
+  for (let k = 0; k < n; k++) det.metal.push([x + rr(-tw / 4, tw / 4), top + 0.8, z + rr(-td / 4, td / 4), rr(1.5, 4), 1.6, rr(1.5, 4), pick(['#b9bcbf', '#a2a7ab', '#cfd2d4'])]);
+  if (!glassy && h < 60 && rand() < 0.3) {   // château d'eau en bois
+    const tx = x + rr(-tw / 5, tw / 5), tz = z + rr(-td / 5, td / 5);
+    det.metal.push([tx, top + 1, tz, 2.8, 2, 2.8, '#55595d']);
+    det.wood.push([tx, top + 3.8, tz, 1.7, 3.6, 1.7, '#7a5a3c']);
   }
-  if (!decorated && h > 60 && rand() < 0.6) { // antenne avec lumière rouge
-    box(0.4, 12, 0.4, roofMat, x, top + 6, z, city, false);
-    box(0.9, 0.9, 0.9, antennaMat, x, top + 12.4, z, city, false);
+  if (h > 70 && rand() < 0.5) {   // antenne avec lumière rouge
+    det.metal.push([x, top + 6, z, 0.4, 12, 0.4, '#8a8d90']);
+    det.beacon.push([x, top + 12.4, z, 0.9, 0.9, 0.9]);
   }
-  if (h > 10 && rand() < 0.35) { // enseigne lumineuse
+  if (h > 10 && rand() < 0.15) {   // enseigne lumineuse
     const mat = neonMat(pick(NEON_COLORS));
     const y = Math.min(h - 3, h * rr(0.5, 0.85));
     const side = Math.floor(rand() * 4);
@@ -261,10 +268,10 @@ export function setPropVisible(p, show) {
     M.trunks.setMatrixAt(p.k, m); M.leaves.setMatrixAt(p.k, m);
     M.trunks.instanceMatrix.needsUpdate = true; M.leaves.instanceMatrix.needsUpdate = true;
   } else {
-    if (show) { dummy.position.set(p.x, 0, p.z); dummy.updateMatrix(); }
+    if (show) { dummy.position.set(p.x, 0, p.z); dummy.rotation.set(0, p.ry || 0, 0); dummy.updateMatrix(); }
     const m = show ? dummy.matrix : ZERO;
     M.poles.setMatrixAt(p.k, m); M.heads.setMatrixAt(p.k, m);
-    if (show) { dummy.position.set(p.x - p.sx * 2.5, 0.04, p.z - p.sz * 2.5); dummy.updateMatrix(); }
+    if (show) { dummy.position.set(p.x - p.sx * 2.5, 0.04, p.z - p.sz * 2.5); dummy.rotation.set(0, 0, 0); dummy.updateMatrix(); }
     M.pools.setMatrixAt(p.k, show ? dummy.matrix : ZERO);
     M.poles.instanceMatrix.needsUpdate = true; M.heads.instanceMatrix.needsUpdate = true; M.pools.instanceMatrix.needsUpdate = true;
   }
@@ -272,8 +279,8 @@ export function setPropVisible(p, show) {
 }
 
 // ----- Remplissage des pâtés de maisons -----
-const HOUSE_COLORS = ['#ffd6e8', '#d6f0ff', '#fff1b8', '#d9ffe4', '#eadcff', '#ffe0cc', '#ffffff'];
-const ROOF_COLORS = ['#ff7eb6', '#7fe0c4', '#b79bff', '#ffd84d', '#6fc3ff', '#ff9f6e', '#ff5c8a'];
+const HOUSE_COLORS = ['#f4efe6', '#e9dcc5', '#d8cfc0', '#f1e3c8', '#e4e4de', '#cdbfae', '#efe9df'];
+const ROOF_COLORS = ['#9a4a35', '#8a3b2a', '#5d5f63', '#7a4232', '#4b4f55', '#a35a3e'];
 
 function fillDowntown(b) {
   if (rand() < 0.25) addBuilding(b.cx, b.cz, rr(34, 46), rr(34, 46), rr(80, 150), pick([0, 1]));
@@ -291,9 +298,13 @@ function fillSuburb(b) {
   for (const gx of [-1, 0, 1]) for (const gz of [-1, 0, 1]) {
     const x = b.cx + gx * 18, z = b.cz + gz * 18;
     if (gx === 0 && gz === 0) { addTree(x, z, 1.4); continue; }
-    const w = rr(9, 12), d = rr(9, 12), h = rr(4.5, 6.5);
-    houses.push({ x, z, w, d, h, roofH: rr(2.5, 4), color: pick(HOUSE_COLORS), roof: pick(ROOF_COLORS), rot: rand() < 0.5 ? 0 : Math.PI / 2, dome: rand() < 0.5 });
+    const w = rr(9, 12), d = rr(9, 12), h = rr(4.5, 6.5), roofH = rr(2.5, 4), rot = rand() < 0.5 ? 0 : Math.PI / 2;
+    houses.push({ x, z, w, d, h, roofH, color: pick(HOUSE_COLORS), roof: pick(ROOF_COLORS), rot, dome: false });
     addCollider(x, z, w, d, h + 3);
+    if (rand() < 0.5) {   // cheminée en briques
+      const o = w * 0.22;
+      det.ledge.push([x + (rot ? 0 : o), h + roofH * 0.65, z + (rot ? o : 0), 0.8, roofH * 0.9, 0.8, '#8c5546']);
+    }
     if (rand() < 0.5) addTree(x + (rand() < 0.5 ? -1 : 1) * 8, z + rr(-5, 5));
   }
 }
@@ -327,21 +338,6 @@ function fillStunt(b) {
 }
 
 // ----- Mobilier urbain : bancs, poubelles, bouches d'incendie -----
-// Assemble plusieurs boîtes [largeur, hauteur, profondeur, x, y, z] en une seule forme
-function mergeBoxes(parts) {
-  const pos = [], nor = [];
-  for (const [w, h, d, x, y, z] of parts) {
-    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
-    g.translate(x, y, z);
-    pos.push(...g.attributes.position.array);
-    nor.push(...g.attributes.normal.array);
-    g.dispose();
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  return g;
-}
 function addStreetFurniture() {
   const benches = [], bins = [], hydrants = [];
   const E = BLOCK / 2 - 2.6; // près du bord du trottoir
@@ -367,9 +363,9 @@ function addStreetFurniture() {
   ]);
   const binGeo = new THREE.CylinderGeometry(0.32, 0.27, 0.95, 12); binGeo.translate(0, 0.475 + 0.24, 0);
   const hydGeo = new THREE.CylinderGeometry(0.16, 0.21, 0.75, 10); hydGeo.translate(0, 0.375 + 0.24, 0);
-  const benchMesh = new THREE.InstancedMesh(benchGeo, new THREE.MeshStandardMaterial({ color: 0xff8fb8, roughness: 0.5 }), benches.length);
-  const binMesh = new THREE.InstancedMesh(binGeo, new THREE.MeshStandardMaterial({ color: 0x6fdcc0, roughness: 0.45 }), bins.length);
-  const hydMesh = new THREE.InstancedMesh(hydGeo, new THREE.MeshStandardMaterial({ color: 0xff4f6b, roughness: 0.45 }), hydrants.length);
+  const benchMesh = new THREE.InstancedMesh(benchGeo, new THREE.MeshStandardMaterial({ color: 0x6b4f38, roughness: 0.8 }), benches.length);
+  const binMesh = new THREE.InstancedMesh(binGeo, new THREE.MeshStandardMaterial({ color: 0x3c4146, roughness: 0.5, metalness: 0.4 }), bins.length);
+  const hydMesh = new THREE.InstancedMesh(hydGeo, new THREE.MeshStandardMaterial({ color: 0xb8322a, roughness: 0.5 }), hydrants.length);
   benches.forEach(([x, z, rot], k) => {
     dummy.position.set(x, 0.24, z); dummy.rotation.set(0, rot, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
     benchMesh.setMatrixAt(k, dummy.matrix);
@@ -383,10 +379,10 @@ function addStreetFurniture() {
 
 // ----- Construction de toute la ville -----
 export function buildCity() {
-  // Sol en relief (collines et montagnes autour de la ville) et routes
+  // Sol et routes
   scene.add(buildTerrain(groundMat, LIMIT));
   asphaltTex.repeat.set(CITY / 8, CITY / 8);
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(CITY, CITY), new THREE.MeshStandardMaterial({ map: asphaltTex, bumpMap: asphaltTex, bumpScale: 1, roughness: 0.92 }));
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(CITY, CITY), roadMat);
   road.rotation.x = -Math.PI / 2; road.receiveShadow = true;
   city.add(road);
 
@@ -420,28 +416,16 @@ export function buildCity() {
     else if (b.type === 'stunt') fillStunt(b);
   }
 
-  // Toits gourmands (dômes, flèches, cupcakes, sucettes)
-  buildDecos();
+  // Corniches, acrotères, vitrines, clims, châteaux d'eau, antennes, cheminées
+  buildDetails();
 
-  // Forêts sur les collines (pas sur les sommets enneigés,
-  // ni sur l'aéroport, les routes ou les autres villes)
-  let nT = 0, guardT = 0;
-  while (nT < 1300 && guardT++ < 9000) {
-    const x = rr(-LIMIT + 10, LIMIT - 10), z = rr(-LIMIT + 10, LIMIT - 10);
-    if (Math.max(Math.abs(x), Math.abs(z)) < HALF + 14) continue;
-    if (inFlatZone(x, z, 12) || wildTown(x, z)) continue; // le désert et la neige ont leurs cactus / sapins
-    if (terrainHeight(x, z) > 85) continue;
-    addTree(x, z, rr(1, 1.9));
-    nT++;
-  }
-
-  // Les 3 autres villes 🍭🌵❄️ (world/towns.js)
+  // Les 3 autres villes (world/towns.js)
   try {
     buildTowns({ group: city, addCollider, addTree, addCoin, windowMats, neonMats, half: HALF, limit: LIMIT });
   } catch (e) { console.warn('Autres villes :', e); }
 
-  // Maisons pastel (instanciées = rapide) : murs arrondis + toits bonbons
-  const houseMat = new THREE.MeshStandardMaterial({ map: houseTex, bumpMap: houseTex, bumpScale: 1, emissiveMap: houseEm, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.75 });
+  // Maisons (instanciées = rapide) : murs crépis + toits de tuiles à quatre pans
+  const houseMat = new THREE.MeshStandardMaterial({ map: houseTex, bumpMap: houseTex, bumpScale: 1, emissiveMap: houseEm, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.8 });
   windowMats.push(houseMat);
   const col = new THREE.Color();
   const instanced = (geo, mat, list, place) => {
@@ -457,52 +441,38 @@ export function buildCity() {
     city.add(im);
     return im;
   };
-  instanced(roundBox(1, 1, 1, 0.1), houseMat, houses, (h) => {
+  instanced(unitBox, houseMat, houses, (h) => {
     dummy.position.set(h.x, h.h / 2, h.z); dummy.rotation.set(0, h.rot, 0); dummy.scale.set(h.w, h.h, h.d);
     return h.color;
   });
-  const roofCandy = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45 });
-  const domeGeo = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
-  const coneGeo = new THREE.ConeGeometry(1, 1, 20); coneGeo.translate(0, 0.5, 0);
-  const domes = houses.filter((h) => h.dome), cones = houses.filter((h) => !h.dome);
-  instanced(domeGeo, roofCandy, domes, (h) => {   // toit en dôme (comme une guimauve)
-    dummy.position.set(h.x, h.h - 0.15, h.z); dummy.rotation.set(0, h.rot, 0); dummy.scale.set(h.w * 0.68, h.roofH * 1.15, h.d * 0.68);
+  const hipGeo = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1); hipGeo.rotateY(Math.PI / 4); hipGeo.translate(0, 0.5, 0);
+  instanced(hipGeo, tileMat, houses, (h) => {
+    dummy.position.set(h.x, h.h, h.z); dummy.rotation.set(0, h.rot, 0); dummy.scale.set(h.w + 1, h.roofH, h.d + 1);
     return h.roof;
-  });
-  instanced(coneGeo, roofCandy, cones, (h) => {   // toit pointu tout rond (chapeau de lutin)
-    dummy.position.set(h.x, h.h - 0.15, h.z); dummy.rotation.set(0, h.rot, 0); dummy.scale.set(h.w * 0.72, h.roofH * 1.5, h.d * 0.72);
-    return h.roof;
-  });
-  instanced(new THREE.SphereGeometry(1, 12, 8), roofCandy, cones, (h) => {   // petite boule au sommet
-    dummy.position.set(h.x, h.h - 0.15 + h.roofH * 1.5, h.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(0.5, 0.5, 0.5);
-    return '#ffffff';
   });
   dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
 
-  // Arbres tout ronds (instanciés, on peut les renverser)
-  // 78 % vert vif · 14 % rose barbe à papa · 8 % orange
+  // Arbres (instanciés, on peut les renverser) : verts naturels + quelques-uns d'automne
   const trunks = new THREE.InstancedMesh(propParts.trunkGeo, propParts.trunkMat, trees.length);
   const leaves = new THREE.InstancedMesh(propParts.leafGeo, propParts.leafMat, trees.length);
   propMeshes.trunks = trunks; propMeshes.leaves = leaves;
   trees.forEach((t, k) => {
     t.rot = rand() * 6;
-    const r = rand();
     t.color = new THREE.Color();
-    if (r < 0.78) t.color.setHSL(0.27 + rr(-0.04, 0.05), 0.62, 0.43 + rr(-0.06, 0.06), THREE.SRGBColorSpace);
-    else if (r < 0.92) t.color.setHSL(0.94 + rr(-0.02, 0.03), 0.75, 0.77, THREE.SRGBColorSpace);
-    else t.color.setHSL(0.075 + rr(-0.01, 0.02), 0.9, 0.62, THREE.SRGBColorSpace);
+    if (rand() < 0.9) t.color.setHSL(0.26 + rr(-0.03, 0.05), rr(0.32, 0.5), rr(0.24, 0.36), THREE.SRGBColorSpace);
+    else t.color.setHSL(rr(0.07, 0.11), 0.55, 0.4, THREE.SRGBColorSpace);
     setPropVisible(t, true);
     leaves.setColorAt(k, t.color);
   });
   trunks.castShadow = leaves.castShadow = true;
   city.add(trunks, leaves);
 
-  // Lampadaires en sucre d'orge (on peut les renverser) + halos de lumière la nuit
+  // Lampadaires en métal (on peut les renverser) + halos de lumière la nuit
   for (let i = 0; i <= N; i++) for (let k = 0; k <= N; k++) for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     const x = rc(i) + sx * (ROAD / 2 + 1.3), z = rc(k) + sz * (ROAD / 2 + 1.3);
     if (Math.abs(x) > HALF || Math.abs(z) > HALF) continue;
     const c = addCollider(x, z, 0.5, 0.5, 7, 'l');
-    const l = { type: 'lamp', x, z, sx, sz, k: lamps.length, c };
+    const l = { type: 'lamp', x, z, sx, sz, ry: Math.atan2(-sx, -sz), k: lamps.length, c };
     c.prop = l;
     lamps.push(l);
   }
@@ -515,7 +485,7 @@ export function buildCity() {
   city.add(poles, heads, poolMesh);
   pools = poolMesh;
 
-  // Marquages au sol : pointillés jaunes + passages piétons
+  // Marquages au sol : lignes blanches + passages piétons
   const flat = new THREE.PlaneGeometry(1, 1); flat.rotateX(-Math.PI / 2);
   const dashes = [], zebra = [];
   for (let r = 0; r <= N; r++) for (let k = 0; k < N; k++) {
@@ -534,12 +504,13 @@ export function buildCity() {
       if (i < N) zebra.push([cx + off, cz + s, true]);
     }
   }
-  const dashMesh = new THREE.InstancedMesh(flat, new THREE.MeshStandardMaterial({ color: 0xf2d14b, roughness: 0.6 }), dashes.length);
+  const markMat = new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.6 });
+  const dashMesh = new THREE.InstancedMesh(flat, markMat, dashes.length);
   dashes.forEach(([x, z, alongX], k) => {
-    dummy.position.set(x, 0.02, z); dummy.rotation.set(0, alongX ? Math.PI / 2 : 0, 0); dummy.scale.set(0.35, 1, 3); dummy.updateMatrix();
+    dummy.position.set(x, 0.02, z); dummy.rotation.set(0, alongX ? Math.PI / 2 : 0, 0); dummy.scale.set(0.3, 1, 3); dummy.updateMatrix();
     dashMesh.setMatrixAt(k, dummy.matrix);
   });
-  const zebraMesh = new THREE.InstancedMesh(flat, new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.6 }), zebra.length);
+  const zebraMesh = new THREE.InstancedMesh(flat, markMat, zebra.length);
   zebra.forEach(([x, z, alongX], k) => {
     dummy.position.set(x, 0.02, z); dummy.rotation.set(0, alongX ? Math.PI / 2 : 0, 0); dummy.scale.set(1.2, 1, 3.6); dummy.updateMatrix();
     zebraMesh.setMatrixAt(k, dummy.matrix);
@@ -562,6 +533,9 @@ export function buildCity() {
 
   // Bancs, poubelles et bouches d'incendie sur les trottoirs
   addStreetFurniture();
+
+  // ♾️ La ville infinie tout autour (chargée juste après, sans bloquer le jeu)
+  import('./infinite.js').then((m) => m.initInfinite()).catch((e) => console.warn('Ville infinie :', e));
 }
 
 // ----- Hauteur du sol -----
@@ -576,12 +550,19 @@ export function groundHeight(x, z) {
   }
   return h;
 }
+// y a-t-il un pâté de maisons dans la case (i, j) ? (la grille continue à l'infini)
+// non : sur l'aéroport, les autres villes et leurs routes
+export function cellBuilt(i, j) {
+  if (i >= 0 && i < N && j >= 0 && j < N) return true;
+  const x = blockCenter(i), z = blockCenter(j);
+  return !inFlatZone(x, z, CELL / 2) && !wildTown(x, z);
+}
 // est-ce qu'on est sur un trottoir / dans un pâté de maisons ?
 export function onBlock(x, z) {
   const u = x + HALF - ROAD, v = z + HALF - ROAD;
-  if (u < 0 || v < 0) return false;
   const i = Math.floor(u / CELL), j = Math.floor(v / CELL);
-  return i < N && j < N && u - i * CELL < BLOCK && v - j * CELL < BLOCK;
+  if (u - i * CELL >= BLOCK || v - j * CELL >= BLOCK) return false;
+  return cellBuilt(i, j);
 }
 // hauteur du sol pour le héros à pied (trottoirs + tremplins + relief)
 export function floorY(x, z) {
